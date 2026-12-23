@@ -53,6 +53,12 @@
       },
       "compressor_runtime_24h": {
         "name": "Compressor runtime (24h)"
+      },
+      "hot_water_left": {
+        "name": "Hot water left"
+      },
+      "hot_water_level": {
+        "name": "Hot water level"
       }
     },
     "climate": {

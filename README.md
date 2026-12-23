@@ -111,6 +111,10 @@ Without an AA3 energy meter board (BE6/BE7) or a CT clamp, the addon estimates e
 
 All of these are configurable under **Settings → Power & status monitoring**.
 
+### Hot water left
+
+The dashboard and the statistics integration (1.2.0+) show an estimate of how many litres of 40°C water the tank can still deliver, plus a percentage. It is calculated from the tank top (BT7) and lower charging (BT6) sensors with a two-layer model; both are disabled by default in the `nibe_heatpump` integration, so enable them there first. There is no flow meter, so treat it as a guide. Tank volume, cold water temperature and the 100% reference are under **Settings → Hot water estimate**. It is read-only and does not change hot water production.
+
 ---
 
 ## Home Assistant statistics integration (optional)

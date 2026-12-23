@@ -63,6 +63,9 @@ DEFAULT_CONFIG = {
     "compressor_hw_kw": 2.1, "brine_pump_kw": 0.06, "standby_kw": 0.02,
     "hm_pump_speed_entity": "sensor.supply_pump_speed_ep14_43437",
     "price_rolling_window_days": 21.0,
+    "hw_top_entity": "sensor.bt7_hw_top_40013",
+    "hw_load_entity": "sensor.bt6_hw_load_40014",
+    "hw_tank_litres": 180.0, "hw_cold_temp": 10.0, "hw_full_temp": 48.0,
     "log_level": "info",
 }
 
@@ -255,6 +258,26 @@ def calc_weather_offset(outdoor, forecast, curve, sun=0.0, up=True, down=True) -
 
 def calc_indoor_offset(setpoint, actual, factor) -> float:
     return max(-10.0, min(10.0, round((setpoint - actual) * factor, 2)))
+
+HW_MIX_TEMP = 40.0      # shower temperature the "litres left" figure refers to
+HW_USELESS_TEMP = 30.0  # below this a tank layer contributes nothing
+
+def hot_water_litres(top, low, tank_l=180.0, cold=10.0) -> float:
+    """Estimated litres of 40\u00b0C water the tank can still deliver.
+
+    Two-layer model: half the tank at BT7 (top), half at BT6 (lower charging
+    sensor). Each layer at T degrees mixes with cold water into
+    V*(T-cold)/(40-cold) litres. A layer under 40\u00b0C can't make a 40\u00b0C shower
+    alone, only stretch hotter water, so it is faded out linearly to zero at
+    30\u00b0C. An estimate: there is no flow meter, and reheating during a draw
+    is not included.
+    """
+    cold = min(float(cold), 25.0)
+    total = 0.0
+    for t in (float(top), float(low)):
+        fade = max(0.0, min(1.0, (t - HW_USELESS_TEMP) / (HW_MIX_TEMP - HW_USELESS_TEMP)))
+        total += tank_l / 2.0 * fade * max(0.0, t - cold) / (HW_MIX_TEMP - cold)
+    return total
 
 def forecast_at_hours(forecasts: list, hours: int) -> Optional[dict]:
     now    = datetime.now(timezone.utc)
@@ -661,7 +684,30 @@ class NibeController:
             except Exception as e: self.logger.debug(f"power est: {e}")
             try: await self._update_actual_offset()
             except Exception as e: self.logger.debug(f"actual offset read: {e}")
+            try: await self._update_hot_water()
+            except Exception as e: self.logger.debug(f"hot water estimate: {e}")
             await asyncio.sleep(60)
+
+    async def _update_hot_water(self):
+        """Read-only estimate of remaining hot water from BT7/BT6. If either
+        sensor is missing the values are cleared rather than left stale."""
+        cfg = self.cfg
+        top = await self.ha.get_float(cfg.get("hw_top_entity", ""))
+        low = await self.ha.get_float(cfg.get("hw_load_entity", ""))
+        if top is None or low is None:
+            for k in ("hw_litres_40c", "hw_percent", "hw_top_c", "hw_load_c"):
+                self._live.pop(k, None)
+            return
+        tank = float(cfg.get("hw_tank_litres") or 180.0)
+        cold = float(cfg.get("hw_cold_temp", 10.0))
+        full_t = float(cfg.get("hw_full_temp") or 48.0)
+        litres = hot_water_litres(top, low, tank, cold)
+        full = hot_water_litres(full_t, full_t, tank, cold)
+        self._live.update({
+            "hw_litres_40c": round(litres),
+            "hw_percent": round(min(100.0, 100.0 * litres / full)) if full > 0 else None,
+            "hw_top_c": round(top, 1), "hw_load_c": round(low, 1),
+        })
 
     async def _update_actual_offset(self):
         """Read the real, current value of the curve offset register from HA.
@@ -1172,6 +1218,9 @@ class WebApp:
             "indoor_control_enabled": bool(self.ctrl.cfg.get("indoor_enabled")),
             "setpoint_min_c":     SETPOINT_MIN,
             "setpoint_max_c":     SETPOINT_MAX,
+            # additive again; older integrations ignore them
+            "hw_litres_40c":      s.get("hw_litres_40c"),
+            "hw_percent":         s.get("hw_percent"),
             "setpoint_source":    "entity" if self.ctrl.cfg.get("indoor_setpoint_entity") else "config",
         })
 
@@ -1232,7 +1281,8 @@ class WebApp:
                       "indoor_gate_dead_band","max_step_per_write","indoor_gate_full_suppression_c",
                       "compressor_rated_kw","pump_overhead_kw","price_rolling_window_days",
                       "solar_window_start_hour","solar_window_end_hour",
-                      "compressor_hw_kw","brine_pump_kw","standby_kw"]:
+                      "compressor_hw_kw","brine_pump_kw","standby_kw",
+                      "hw_tank_litres","hw_cold_temp","hw_full_temp"]:
                 if k in body: body[k] = float(body[k])
             for k in ["weather_enabled","weather_enable_up","weather_enable_down",
                       "indoor_enabled","price_enabled","dry_run","planning_enabled","solar_enabled",
@@ -1686,6 +1736,12 @@ function DashboardTab({status, cfg}) {
       h(Card, {title:'Indoor'}, h(Stat, {label:'Actual', value:fmtTemp(status.last_indoor_temp), note:status.last_indoor_setpoint!=null?'Setpoint → '+fmtTemp(status.last_indoor_setpoint):''})),
       h(Card, {title:'Rate limiting'}, h(Stat, {label:'Next write', value:rem!=null?(rem>0?`${Math.ceil(rem/60)} min`:'Ready'):'—', note:rem!=null&&rem>0?`${minInterval} min interval active`:''  }))
     ),
+    status.hw_litres_40c!=null && h(Card, {title:'Hot water left (estimate)'}, h(Stat, {
+      label:'At 40°C',
+      value: '~'+status.hw_litres_40c+' L',
+      valueColor: status.hw_percent<25 ? '#e05c2a' : status.hw_percent<50 ? '#f6a23a' : '#2ec27e',
+      note: status.hw_percent+'% of a full tank · top '+fmtTemp(status.hw_top_c)+' · lower '+fmtTemp(status.hw_load_c)
+    })),
     (status.est_power_kw!=null || status.compressor_on!=null) && h(Grid, {cols:2},
       h(Card, {title:'Compressor'}, h(Stat, {
         label:'Status',
@@ -1837,6 +1893,21 @@ function SettingsTab() {
         h('div', {style:{width:14}}),
         h(NumField, {label:'Pump overhead fallback (kW)', value:cfg.pump_overhead_kw, min:0, max:0.5, step:0.01, hint:'Used only if the HM pump speed entity above is not set', onChange:v=>set('pump_overhead_kw',v)}),
       ),
+
+      h(SectionHead, {title:'Hot water estimate (optional)'}),
+      h('div', {style:{fontSize:12,color:'#7b87a8',marginBottom:8}},
+        'Estimates how many litres of 40°C water are left from the two tank sensors. Read-only; it does not affect hot water production.'),
+      h('div', {style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:0}},
+        h(EntityInput, {label:'Tank top (BT7, sensor.bt7_hw_top_40013)', name:'hw_top_entity', value:cfg.hw_top_entity, onChange:v=>set('hw_top_entity',v), domains:['sensor']}),
+        h('div', {style:{width:14}}),
+        h(EntityInput, {label:'Tank lower (BT6, sensor.bt6_hw_load_40014)', name:'hw_load_entity', value:cfg.hw_load_entity, onChange:v=>set('hw_load_entity',v), domains:['sensor']}),
+      ),
+      h('div', {style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:0,marginTop:10}},
+        h(NumField, {label:'Tank volume (L)', value:cfg.hw_tank_litres, min:50, max:1000, step:5, hint:'F1245: 180 L', onChange:v=>set('hw_tank_litres',v)}),
+        h('div', {style:{width:14}}),
+        h(NumField, {label:'Cold water temperature (°C)', value:cfg.hw_cold_temp, min:2, max:25, step:1, hint:'Incoming mains water; lower in winter', onChange:v=>set('hw_cold_temp',v)}),
+      ),
+      h(NumField, {label:'Tank temperature that counts as 100% (°C)', value:cfg.hw_full_temp, min:40, max:65, step:1, hint:'Where a normal charge ends', onChange:v=>set('hw_full_temp',v)}),
 
       h(SectionHead, {title:'Weather forecast'}),
       h('div', {style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:0}},

@@ -21,10 +21,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    PERCENTAGE,
     UnitOfEnergy,
     UnitOfPower,
     UnitOfTemperature,
     UnitOfTime,
+    UnitOfVolume,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
@@ -139,6 +141,25 @@ SENSORS: tuple[NibeStatSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_registry_enabled_default=False,
         value_fn_key="comp_runtime_24h_h",
+    ),
+    NibeStatSensorDescription(
+        key="hot_water_left",
+        translation_key="hot_water_left",
+        name="Hot water left",
+        icon="mdi:shower-head",
+        device_class=SensorDeviceClass.VOLUME_STORAGE,
+        native_unit_of_measurement=UnitOfVolume.LITERS,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn_key="hw_litres_40c",
+    ),
+    NibeStatSensorDescription(
+        key="hot_water_level",
+        translation_key="hot_water_level",
+        name="Hot water level",
+        icon="mdi:water-boiler",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn_key="hw_percent",
     ),
 )
 
